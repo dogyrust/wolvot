@@ -1,0 +1,37 @@
+# Build output
+build/
+out/
+*.dll
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+
+# Visual Studio
+.vs/
+*.vcxproj.user
+CMakeSettings.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Model weights / checkpoints (too large for git)
+*.lt
+*.bin
+RUNNING_STATS.json
+
+# Logs
+*.log
+*.txt
+!README.md
+!HANDOFF.md
+!RE_NOTES.md
+!requirements.txt
+
+# OS junk
+Thumbs.db
+Desktop.ini
+.DS_Store
