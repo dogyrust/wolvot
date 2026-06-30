@@ -112,15 +112,27 @@ are correct for the current build.
 ### Confirmed AActor layout (in `reflection.h`)
 ```
 +0x90   Location (FVector, 12 bytes)             ← CONFIRMED
++0x9C   Rotation (FRotator, int32 pitch/yaw/roll) ← CONFIRMED
 +0xA8   DrawScale3D (FVector, observed = 1,1,1)
-+0x1A8  Velocity (FVector, 12 bytes)             ← CANDIDATE, see §5
++0x1A8  Velocity (FVector, 12 bytes)             ← CONFIRMED
++0x1C0  AngularVelocity (FVector, rad/s)         ← CONFIRMED
 ```
 
-Both confirmed by scanning live `Ball_TA` and `Car_TA` instances:
+Confirmed by scanning live `Ball_TA` and `Car_TA` instances and by
+the discovery-routine probe log:
 - Ball Z ≈ 92.75 at rest, climbs when airborne. 
 - Car Z ≈ 17 on ground, climbs in jumps.
 - Velocity Z ≈ 0 while driving on ground; magnitudes 700–1400 while
-  cruising; Z spikes during jumps.
+  cruising (spd hit 1410.0 parked-to-cruise), Z spikes during jumps.
+- Rotation: `yaw` swept the full int32 range as the car turned;
+  `pitch ≈ -100`, `roll ≈ 0` while flat on the ground. FRotator
+  units are 65536 per turn (use `UROT_TO_RAD` to convert).
+- AngularVelocity: during a flat sharp left turn it read (0, 0, ~2.5)
+  = pure yaw spin; distributed across all three axes during an
+  air-roll. The old +0x1B4 guess was wrong (always read 0,0,0).
+
+Read these via `read_actor_location/velocity/angular_velocity` and
+`read_actor_rotation` in `reflection.cpp`.
 
 ### Live status loop (`log_live_status` in `reflection.cpp`)
 Runs every 2 seconds, prints:
@@ -140,22 +152,31 @@ previous snapshot and logs only offsets whose new value looks like:
                  ≥ 100 change in at least one component
 - **bool?**    — single byte that flipped between 0 and 1
 
-Also prints two **guesses** every tick:
-- `rot@+0x9C` as 3 int32s (standard UE3 FRotator position)
-- `ang@+0x1B4` as FVector (immediately after Velocity)
-
-These guesses are based on canonical UE3 layout and have not yet been
-empirically confirmed.
+Also prints the two **now-confirmed** dynamics every tick so they can
+be sanity-checked against motion:
+- `rot@+0x9C` as 3 int32s (FRotator pitch/yaw/roll)
+- `ang@+0x1C0` as FVector (angular velocity, rad/s)
 
 ---
 
 ## 4. What Does NOT Work Yet
 
 ### Reading
-- **Rotation, angular velocity, boost amount, on-ground / has-flip /
-  demolished bools** — offsets not pinned. `probe_car_dynamics` is
-  the tool for this; the user is running the "discovery routine"
-  (see §6) and pasting logs.
+- **Rotation (+0x9C) and angular velocity (+0x1C0)** — DONE, pinned
+  from the discovery-routine log (see §3).
+- **Boost amount, on-ground / has-flip / demolished bools** — still
+  not pinned, and `probe_car_dynamics`'s inline byte-diff is the
+  wrong tool for them. The discovery log showed every [0,100] "boost?"
+  hit was either an angular-velocity float leaking through the filter
+  or a monotonically-increasing counter (e.g. +0x140 only ever rose,
+  never fell when boosting). That matches `RE_NOTES.md` §3: boost
+  amount lives inside a separate `UCarComponent_Boost_TA` reached via
+  a pointer on the car — it is NOT an inline `Car_TA` field, so the
+  fixed-offset probe can never find it. The bool flags (jumped /
+  on-ground / demolished) likewise did not produce a consistent
+  inline byte across the jump steps. Next approach for both: follow
+  the car's boost-component pointer (via reflection by property name)
+  rather than scanning raw bytes.
 - **PlayerController → Pawn link** — currently `find_live_instance`
   returns whichever Car_TA was registered last, which may not be the
   user's car in a multi-car match. Need to follow PC.Pawn (offset
@@ -182,30 +203,24 @@ empirically confirmed.
 
 ## 5. Open Verification Items
 
-### Velocity at +0x1A8 (candidate)
-Empirical evidence is strong but not yet stress-tested. To confirm,
-the user should observe `spd` against in-game speed:
+### Velocity at +0x1A8 — CONFIRMED
+The discovery log showed `spd` tracking in-game speed (0 parked,
+~1410 cruising). Baked permanently.
 
-| Action | Expected `spd` |
-|---|---|
-| Sit still | 0 |
-| Drive forward, no boost | ramps to ~1410 |
-| Drive forward + boost | ramps to ~2300 |
-| Reverse | ~700 |
-| Jump straight up | vel.z spikes positive |
+### Rotation at +0x9C — CONFIRMED
+FRotator, 3× int32, full turn = 65536. `yaw` swept the full range as
+the car turned; `pitch`/`roll` stayed near 0 while flat. Baked into
+`ACTOR_OFF_ROTATION`.
 
-If all match → bake `+0x1A8` permanently.
+### Angular velocity at +0x1C0 — CONFIRMED
+NOT the old +0x1B4 guess (that read 0,0,0). The real FVector is at
++0x1C0: a flat sharp left turn produced (0, 0, ~2.5) and an air-roll
+spread the magnitude across all three axes. Baked into
+`ACTOR_OFF_ANGVEL`.
 
-### Rotation guess at +0x9C
-Will be confirmed by the discovery routine. UE3 stores FRotator as
-3× int32 with full turn = 65536. Standard UE3 layout places
-Rotation immediately after Location (which we know is at +0x90), so
-+0x9C is the canonical guess. Will appear in `rot?` diff hits when
-the user turns or rolls.
-
-### Angular velocity guess at +0x1B4
-Right after Velocity. Standard pattern. Will show up under `angvel?`
-when the user turns or air-rolls.
+### Still open: boost amount + bool flags
+Not inline on `Car_TA` — see §4. Pursue via the boost-component
+pointer / reflection, not the byte probe.
 
 ---
 
@@ -294,8 +309,9 @@ Read these first, in order:
 ```
 DLL stable           : YES
 Console output       : YES
-Reflection (read)    : ~80% (positions+velocity done; rot/angvel/
-                              boost/bools pending)
+Reflection (read)    : ~90% (position, rotation, velocity, angular
+                              velocity all confirmed; boost + bool
+                              flags pending, need component pointer)
 Multi-car ID         : NO (TODO: PC.Pawn link)
 Input injection      : NO (function located, never written to)
 Observation builder  : EXISTS but fed zeros
@@ -307,13 +323,20 @@ End-to-end bot       : NOT YET
 
 ## 11. Last Conversation Context
 
-The user is mid-way through running the discovery routine described
-in §6. The next message they send is expected to be a full console
-log containing the routine's `probe_car_dynamics` output. The
-correct next action is to parse that log and identify the four
-remaining offset categories.
+The discovery-routine log has been parsed. **Rotation (+0x9C) and
+angular velocity (+0x1C0) are now pinned and confirmed** alongside
+the previously-known location (+0x90) and velocity (+0x1A8). Boost
+amount and the bool flags were shown to NOT be inline `Car_TA`
+fields (see §4) — they require chasing the boost-component pointer.
 
-After offsets are pinned, the next major task is **identifying which
-Car_TA is the user's**. Easiest path: read `PlayerController_TA`,
-follow its `Pawn`/`AcknowledgedPawn` field (offset TBD), use that
-pointer instead of `find_live_instance("Car_TA")`.
+Remaining work, roughly in order:
+1. **Boost + bool flags** via the car's component pointer / reflection
+   by property name (not the inline byte probe).
+2. **Identify which Car_TA is the user's** — read
+   `PlayerController_TA`, follow its `Pawn`/`AcknowledgedPawn` field
+   (offset TBD), use that pointer instead of
+   `find_live_instance("Car_TA")`.
+3. **Wire `game_reader` / `obs_builder`** to feed the real GameState
+   into the net instead of zeros.
+4. **Input injection** (the cliff): the write function is located at
+   the `PAT_PROCESS_INPUT` AOB but nothing is written yet.

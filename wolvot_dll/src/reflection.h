@@ -34,7 +34,13 @@ constexpr int FNE_OFF_NAME  = 0x18;  // wchar_t[] UTF-16 LE, null-terminated
 // objects — both show their world position as a 12-byte FVector at
 // +0x90 (X, Y, Z).
 constexpr int ACTOR_OFF_LOCATION = 0x90;  // FVector world position
-constexpr int ACTOR_OFF_VELOCITY = 0x1A8; // FVector linear velocity (candidate)
+constexpr int ACTOR_OFF_ROTATION = 0x9C;  // FRotator (int32 pitch,yaw,roll)
+constexpr int ACTOR_OFF_VELOCITY = 0x1A8; // FVector linear velocity
+constexpr int ACTOR_OFF_ANGVEL   = 0x1C0; // FVector angular velocity (rad/s)
+
+// FRotator stores each axis as an int32 with 65536 units per full
+// turn. Multiply by this to convert to radians.
+constexpr float UROT_TO_RAD = 3.14159265358979323846f / 32768.f;
 
 // Vec3 is declared in math_util.h. Don't include the whole header
 // just for the type; forward-declare it instead.
@@ -43,6 +49,11 @@ struct Vec3;
 Vec3 read_actor_location(uintptr_t actor);
 // Read the live linear velocity of any AActor-derived object.
 Vec3 read_actor_velocity(uintptr_t actor);
+// Read the live angular velocity (rad/s) of any AActor-derived object.
+Vec3 read_actor_angular_velocity(uintptr_t actor);
+// Read the live rotation as Euler angles in radians. Any out-pointer
+// may be null. Writes 0 on unreadable memory.
+void read_actor_rotation(uintptr_t actor, float* pitch, float* yaw, float* roll);
 
 // One-shot comprehensive diff probe for a Car_TA actor. Maintains an
 // internal baseline snapshot and on each call logs every byte/float

@@ -33,6 +33,30 @@ Vec3 read_actor_velocity(uintptr_t actor) {
     return v;
 }
 
+Vec3 read_actor_angular_velocity(uintptr_t actor) {
+    Vec3 v = {0.f, 0.f, 0.f};
+    if (!actor) return v;
+    if (!is_readable(actor + ACTOR_OFF_ANGVEL, 12)) return v;
+    v.x = safe_read<float>(actor + ACTOR_OFF_ANGVEL + 0, 0.f);
+    v.y = safe_read<float>(actor + ACTOR_OFF_ANGVEL + 4, 0.f);
+    v.z = safe_read<float>(actor + ACTOR_OFF_ANGVEL + 8, 0.f);
+    return v;
+}
+
+void read_actor_rotation(uintptr_t actor, float* pitch, float* yaw, float* roll) {
+    if (pitch) *pitch = 0.f;
+    if (yaw)   *yaw   = 0.f;
+    if (roll)  *roll  = 0.f;
+    if (!actor) return;
+    if (!is_readable(actor + ACTOR_OFF_ROTATION, 12)) return;
+    const int32_t p = safe_read<int32_t>(actor + ACTOR_OFF_ROTATION + 0, 0);
+    const int32_t y = safe_read<int32_t>(actor + ACTOR_OFF_ROTATION + 4, 0);
+    const int32_t r = safe_read<int32_t>(actor + ACTOR_OFF_ROTATION + 8, 0);
+    if (pitch) *pitch = (float)p * UROT_TO_RAD;
+    if (yaw)   *yaw   = (float)y * UROT_TO_RAD;
+    if (roll)  *roll  = (float)r * UROT_TO_RAD;
+}
+
 // ---- Comprehensive Car_TA diff probe ----
 //
 // We snapshot the first PROBE_SIZE bytes of the car each call. On
@@ -55,7 +79,9 @@ static unsigned char s_probe_baseline[PROBE_SIZE];
 
 static bool offset_is_known(int off) {
     if (off >= ACTOR_OFF_LOCATION && off < ACTOR_OFF_LOCATION + 12) return true;
+    if (off >= ACTOR_OFF_ROTATION && off < ACTOR_OFF_ROTATION + 12) return true;
     if (off >= ACTOR_OFF_VELOCITY && off < ACTOR_OFF_VELOCITY + 12) return true;
+    if (off >= ACTOR_OFF_ANGVEL   && off < ACTOR_OFF_ANGVEL   + 12) return true;
     return false;
 }
 
@@ -82,21 +108,20 @@ void probe_car_dynamics(uintptr_t car) {
         return;
     }
 
-    // First pass: print the three guesses we have based on UE3 layout
-    // standards. These are useful even when no bytes changed.
+    // First pass: print the confirmed rotation + angular velocity so
+    // the user can sanity-check them against in-game motion even when
+    // no other bytes changed.
     {
-        // Rotation guess: 3x int32 at +0x9C (right after Location).
-        const int p = safe_read<int32_t>(car + 0x9C + 0, 0);
-        const int y = safe_read<int32_t>(car + 0x9C + 4, 0);
-        const int r = safe_read<int32_t>(car + 0x9C + 8, 0);
-        LOG("  rot@+0x9C  pitch=%6d yaw=%6d roll=%6d", p, y, r);
+        // Rotation: FRotator int32 triple at ACTOR_OFF_ROTATION.
+        const int p = safe_read<int32_t>(car + ACTOR_OFF_ROTATION + 0, 0);
+        const int y = safe_read<int32_t>(car + ACTOR_OFF_ROTATION + 4, 0);
+        const int r = safe_read<int32_t>(car + ACTOR_OFF_ROTATION + 8, 0);
+        LOG("  rot@+0x%02X  pitch=%6d yaw=%6d roll=%6d", ACTOR_OFF_ROTATION, p, y, r);
     }
     {
-        // Angular velocity guess: FVector right after Velocity.
-        const float x = safe_read<float>(car + 0x1B4 + 0, 0.f);
-        const float y = safe_read<float>(car + 0x1B4 + 4, 0.f);
-        const float z = safe_read<float>(car + 0x1B4 + 8, 0.f);
-        LOG("  ang@+0x1B4 (%6.2f,%6.2f,%6.2f)", x, y, z);
+        // Angular velocity: FVector at ACTOR_OFF_ANGVEL (rad/s).
+        const Vec3 a = read_actor_angular_velocity(car);
+        LOG("  ang@+0x%02X (%6.2f,%6.2f,%6.2f)", ACTOR_OFF_ANGVEL, a.x, a.y, a.z);
     }
 
     // ---- Diff scan ----
@@ -531,10 +556,15 @@ void log_live_status() {
         Vec3 cp = read_actor_location(car);
         Vec3 bv = read_actor_velocity(ball);
         Vec3 cv = read_actor_velocity(car);
+        Vec3 ca = read_actor_angular_velocity(car);
+        float c_pitch = 0.f, c_yaw = 0.f, c_roll = 0.f;
+        read_actor_rotation(car, &c_pitch, &c_yaw, &c_roll);
         const float c_speed = std::sqrt(cv.x*cv.x + cv.y*cv.y + cv.z*cv.z);
         const float b_speed = std::sqrt(bv.x*bv.x + bv.y*bv.y + bv.z*bv.z);
         LOG("  CAR  pos=(%7.1f,%7.1f,%6.1f)  vel=(%7.1f,%7.1f,%6.1f)  spd=%6.1f",
             cp.x, cp.y, cp.z, cv.x, cv.y, cv.z, c_speed);
+        LOG("       rot(pyr)=(%5.2f,%5.2f,%5.2f)  angvel=(%5.2f,%5.2f,%5.2f)",
+            c_pitch, c_yaw, c_roll, ca.x, ca.y, ca.z);
         LOG("  BALL pos=(%7.1f,%7.1f,%6.1f)  vel=(%7.1f,%7.1f,%6.1f)  spd=%6.1f",
             bp.x, bp.y, bp.z, bv.x, bv.y, bv.z, b_speed);
 
