@@ -30,6 +30,7 @@ RUNNING_STATS.json
 !HANDOFF.md
 !RE_NOTES.md
 !requirements.txt
+!CMakeLists.txt
 
 # OS junk
 Thumbs.db
